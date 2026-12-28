@@ -1,0 +1,59 @@
+# Публикация готовой версии Home Fitness.
+#   ветка check/v<версия>   - только проверка файлов, выпуск не создаётся
+#   ветка publish/v<версия> - проверка и новый выпуск с отметкой Latest
+# В ветке, в папке dist/, лежат HomeFitness-<версия>.apk и update.json.
+# Ключа подписи и исходников приложения здесь нет: APK приходит уже подписанным.
+name: Выпуск Home Fitness
+
+on:
+  push:
+    branches: ["check/v*", "publish/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Проверить APK и update.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_release.py
+
+  publish:
+    needs: check
+    if: startsWith(github.ref_name, 'publish/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Создать выпуск
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#publish/v}"
+          python3 -c 'import json; print("\n".join("- " + c for c in json.load(open("dist/update.json"))["changes"]))' > notes.md
+          # Сначала черновик: выпуск становится виден только вместе с обоими файлами.
+          gh release create "v$version" "dist/HomeFitness-$version.apk" dist/update.json \
+            --draft --target main --title "Home Fitness $version" --notes-file notes.md
+          gh release edit "v$version" --draft=false --latest
+      - name: Скачать и сверить опубликованные файлы
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#publish/v}"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
+          for name in "HomeFitness-$version.apk" update.json; do
+            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/$name" "$base/$name"
+            cmp "/tmp/$name" "dist/$name"
+          done
+          echo "Опубликовано и сверено: v$version"
